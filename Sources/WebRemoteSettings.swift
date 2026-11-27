@@ -123,6 +123,16 @@ struct WebRemoteSettings: View {
                     copied = "script"
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copied == "script" { copied = "" } }
                 }
+                Menu {
+                    Button("复制服务器卸载命令") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(RelayServerScript.uninstall(ctrlPort: relay.ctrlPort), forType: .string)
+                        copied = "script"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copied == "script" { copied = "" } }
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("换服务器或不用了：从服务器上删掉这台电脑的中转")
                 Spacer()
             }
         } header: {

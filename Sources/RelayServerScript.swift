@@ -112,34 +112,41 @@ async def main():
 asyncio.run(main())
 """#
 
-    /// 一整段 shell：写入程序、口令，装成开机自启的服务，打开系统防火墙端口（有 ufw 时），最后打印状态
+    /// 一整段 shell：写入程序、口令，装成开机自启的服务，打开系统防火墙端口（有 ufw 时），最后打印状态。
+    /// 按「电脑连接」端口区分，一台服务器可以给几个人用：每人一对端口，服务名 cc-relay-端口，互不覆盖
     static func make(token: String, ctrlPort: Int, publicPort: Int) -> String {
-        """
+        let name = "cc-relay-\(ctrlPort)"
+        return """
         set -e
-        # 端口被别的程序占着（常见是 RustDesk 服务端占 21114–21119）就先停下，说清楚
-        systemctl stop cc-relay 2>/dev/null || true
+        # 旧版装的单份服务（cc-relay）如果用的就是这个端口，换成新名字
+        if [ -f /etc/cc-relay.env ] && grep -q "^RELAY_CTRL_PORT=\(ctrlPort)$" /etc/cc-relay.env; then
+          systemctl disable --now cc-relay 2>/dev/null || true
+          rm -f /etc/systemd/system/cc-relay.service /etc/cc-relay.env
+        fi
+        # 重装自己这份：先停掉再检查端口
+        systemctl stop \(name) 2>/dev/null || true
         for p in \(ctrlPort) \(publicPort); do
           if ss -ltnH "sport = :$p" | grep -q .; then
             echo "端口 $p 已经被这个程序占用："; ss -ltnpH "sport = :$p"
-            echo "请在客户端里把端口改成别的数字（比如 21128、8444），重新复制安装命令再执行。"; exit 1
+            echo "请在客户端里把端口改成别的数字（每人一对，比如 21129、8444），重新复制安装命令再执行。"; exit 1
           fi
         done
         mkdir -p /opt/cc-relay
         cat > /opt/cc-relay/relay.py <<'PYEOF'
         \(relayPy)
         PYEOF
-        cat > /etc/cc-relay.env <<'ENVEOF'
+        cat > /etc/\(name).env <<'ENVEOF'
         RELAY_TOKEN=\(token)
         RELAY_CTRL_PORT=\(ctrlPort)
         RELAY_PUBLIC_PORT=\(publicPort)
         ENVEOF
-        chmod 600 /etc/cc-relay.env
-        cat > /etc/systemd/system/cc-relay.service <<'SVCEOF'
+        chmod 600 /etc/\(name).env
+        cat > /etc/systemd/system/\(name).service <<'SVCEOF'
         [Unit]
-        Description=CC client relay
+        Description=CC client relay (\(ctrlPort)/\(publicPort))
         After=network-online.target
         [Service]
-        EnvironmentFile=/etc/cc-relay.env
+        EnvironmentFile=/etc/\(name).env
         ExecStart=/usr/bin/python3 -u /opt/cc-relay/relay.py
         Restart=always
         RestartSec=3
@@ -148,11 +155,22 @@ asyncio.run(main())
         WantedBy=multi-user.target
         SVCEOF
         systemctl daemon-reload
-        systemctl enable --now cc-relay
-        systemctl restart cc-relay
+        systemctl enable --now \(name)
+        systemctl restart \(name)
         if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow \(ctrlPort)/tcp; ufw allow \(publicPort)/tcp; fi
         sleep 2
-        systemctl is-active cc-relay && journalctl -u cc-relay -n 3 --no-pager
+        systemctl is-active \(name) && journalctl -u \(name) -n 3 --no-pager
+        """
+    }
+
+    /// 从服务器上删掉这一份（换服务器或不用了时）
+    static func uninstall(ctrlPort: Int) -> String {
+        let name = "cc-relay-\(ctrlPort)"
+        return """
+        systemctl disable --now \(name) 2>/dev/null || true
+        rm -f /etc/systemd/system/\(name).service /etc/\(name).env
+        systemctl daemon-reload
+        echo 已删除 \(name)
         """
     }
 }
