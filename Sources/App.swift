@@ -128,6 +128,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + s) { WebRemote.shared.kickAll() }
             }
         }
+        // 仅用于测试：DUIHUATAI_TEST_LOGIN 打开登录窗口并开始登录（配合 -claudePath 假 claude），4 秒后打印识别到的登录链接
+        if ProcessInfo.processInfo.environment["DUIHUATAI_TEST_LOGIN"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.app?.showLogin = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { LoginController.shared.start() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    FileHandle.standardError.write("LOGIN_URL=\(LoginController.shared.loginURL?.absoluteString ?? "nil")\n".data(using: .utf8)!)
+                }
+            }
+        }
         // 仅用于测试：DUIHUATAI_SHOT_WINDOWS=目录，5 秒后把每个窗口的画面存成图片
         if let dir = ProcessInfo.processInfo.environment["DUIHUATAI_SHOT_WINDOWS"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) {

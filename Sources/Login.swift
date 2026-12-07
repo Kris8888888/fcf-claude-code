@@ -75,7 +75,7 @@ final class LoginController: ObservableObject {
                     self.state = .success(who)
                     self.onSuccess?()
                 } else {
-                    self.state = .failed("还没有登录成功。点「再试一次」，打开登录页拿到新的验证码再粘贴。")
+                    self.state = .failed("还没有登录成功。点「再试一次」，把新的登录链接发给账户管理员，拿到新验证码再粘贴（旧链接的验证码不能用）。")
                 }
             }
         }
@@ -123,6 +123,7 @@ struct LoginCard: View {
 struct LoginSheet: View {
     @ObservedObject var login = LoginController.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var copiedLink = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -134,8 +135,8 @@ struct LoginSheet: View {
 
             // 这三步确实有先后顺序，所以用编号
             VStack(alignment: .leading, spacing: 8) {
-                step(1, "点「开始登录」，等下面出现登录链接后，点「打开登录页」。")
-                step(2, "在网页上登录并确认授权，页面会显示一串验证码。")
+                step(1, "点「开始登录」，等下面出现登录链接后，点「复制登录链接」，发给账户管理员。")
+                step(2, "管理员打开链接登录并确认授权，页面会显示一串验证码，请他发回给你。")
                 step(3, "复制这串验证码，回到这里点「粘贴验证码」。")
             }
             .padding(.horizontal, 22).padding(.bottom, 14)
@@ -153,7 +154,9 @@ struct LoginSheet: View {
         }
         .frame(width: 640, height: 520)
         .background(T.paper)
-        .onAppear { login.reset() }
+        .onAppear { login.reset(); copiedLink = false }
+        // 每次「开始登录」链接都会换，换了就要重新复制
+        .onChange(of: login.loginURL) { _, _ in copiedLink = false }
     }
 
     private func step(_ n: Int, _ text: String) -> some View {
@@ -185,11 +188,18 @@ struct LoginSheet: View {
                 if login.loginURL == nil {
                     ProgressView().controlSize(.small)
                     Text("正在生成登录链接…").font(T.small).foregroundStyle(T.muted)
+                } else if copiedLink {
+                    Label("链接已复制，把链接发给账户管理员", systemImage: "checkmark.circle.fill")
+                        .font(T.small).foregroundStyle(T.ok)
                 }
                 Spacer()
                 Button("取消") { login.cancel() }.buttonStyle(.plain).foregroundStyle(T.muted)
                 if let u = login.loginURL {
-                    Button("打开登录页") { NSWorkspace.shared.open(u) }.buttonStyle(.bordered)
+                    Button("复制登录链接") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(u.absoluteString, forType: .string)
+                        copiedLink = true
+                    }.buttonStyle(.bordered)
                     Button("粘贴验证码") { login.pasteCode() }.buttonStyle(PrimaryButton())
                 }
             case .idle:
