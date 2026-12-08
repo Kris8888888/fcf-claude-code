@@ -544,7 +544,7 @@ function addFiles(list){
     if (file.size > MAXUP){ a.state = 'err'; a.err = '超过 50MB，传不了'; ATTS.push(a); continue; }
     ATTS.push(a);
     const x = new XMLHttpRequest();
-    x.open('POST', U('/api/upload?name=' + encodeURIComponent(a.name)));
+    x.open('POST', U('/api/upload?s=' + encodeURIComponent(CUR) + '&name=' + encodeURIComponent(a.name)));
     const h = H(); for (const k in h) x.setRequestHeader(k, h[k]);
     x.upload.onprogress = e => { if (e.lengthComputable){ a.pct = Math.round(e.loaded / e.total * 100); renderAtts(); } };
     x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch(_){}

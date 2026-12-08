@@ -634,6 +634,39 @@ final class WebRemote: ObservableObject {
         return d
     }
 
+    /// 同名文件已经有了：照片.jpg → 照片 2.jpg、照片 3.jpg…
+    static func freeName(_ url: URL) -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return url }
+        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension, dir = url.deletingLastPathComponent()
+        for n in 2... {
+            let u = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            if !fm.fileExists(atPath: u.path) { return u }
+        }
+        return url
+    }
+
+    /// 工作文件夹是 git 项目的话，在本机的忽略清单（.git/info/exclude，不改项目文件）里加上「远程上传/」，免得传的文件被误提交
+    static func ignoreInGit(_ cwd: String) {
+        var d = URL(fileURLWithPath: cwd)
+        for _ in 0..<12 {
+            let git = d.appendingPathComponent(".git")
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: git.path, isDirectory: &isDir) {
+                guard isDir.boolValue else { return }
+                let ex = git.appendingPathComponent("info/exclude")
+                let old = (try? String(contentsOf: ex, encoding: .utf8)) ?? ""
+                if old.components(separatedBy: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "远程上传/" }) { return }
+                try? FileManager.default.createDirectory(at: ex.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? (old + (old.isEmpty || old.hasSuffix("\n") ? "" : "\n") + "远程上传/\n").write(to: ex, atomically: true, encoding: .utf8)
+                return
+            }
+            let up = d.deletingLastPathComponent()
+            if up.path == d.path { return }
+            d = up
+        }
+    }
+
     static func upload(_ id: String) -> URL? {
         uploadLock.lock(); defer { uploadLock.unlock() }
         return uploads[id]
@@ -649,16 +682,21 @@ final class WebRemote: ObservableObject {
         if name.isEmpty { name = "文件" }
         if name.count > 120 { name = String(name.suffix(120)) }
         let id = RelayClient.randomHex(8)
-        // 每个文件一个小文件夹，文件名保持原样（Claude 和你看到的都是原名）
-        let dir = Self.uploadDir.appendingPathComponent(String(id.prefix(8)), isDirectory: true)
-        let url = dir.appendingPathComponent(name)
-        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); try r.body.write(to: url, options: .atomic) } catch {
+        // 放进这个对话的工作文件夹里的「远程上传」，Claude 和你都在项目里直接找得到；同名的后面加序号
+        let cwd: String? = DispatchQueue.main.sync { self.app?.openRemote(r.query["s"] ?? "")?.cwd }
+        let dir = cwd.map { URL(fileURLWithPath: $0).appendingPathComponent("远程上传", isDirectory: true) } ?? Self.uploadDir
+        let url = Self.freeName(dir.appendingPathComponent(name))
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let cwd { Self.ignoreInGit(cwd) }
+            try r.body.write(to: url, options: .atomic)
+        } catch {
             json(c, ["error": "存不下来：\(error.localizedDescription)"], status: "500 Internal Server Error"); return
         }
         Self.uploadLock.lock(); Self.uploads[id] = url; Self.uploadLock.unlock()
         let isImage = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(url.pathExtension.lowercased()) && NSImage(contentsOf: url) != nil
-        AppLog.write("网页上传：\(name)（\(r.body.count) 字节）")
-        json(c, ["id": id, "name": name, "image": isImage, "size": ByteCountFormatter.string(fromByteCount: Int64(r.body.count), countStyle: .file)])
+        AppLog.write("网页上传：\(url.path)（\(r.body.count) 字节）")
+        json(c, ["id": id, "name": url.lastPathComponent, "image": isImage, "size": ByteCountFormatter.string(fromByteCount: Int64(r.body.count), countStyle: .file)])
     }
 
     /// 网页用和客户端一样的主题配色
