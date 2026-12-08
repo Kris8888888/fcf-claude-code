@@ -212,6 +212,8 @@ final class WebRemote: ObservableObject {
     private func relayGate(_ r: Request, _ c: NWConnection) -> Bool {
         let secret = RelayClient.shared.secret
         let pass = RelayClient.hmac(secret, "gate")
+        // 文件票据：网页预览、下载文件时用的临时凭据，只能取那一个文件
+        if r.path == "/api/file", let tk = r.query["ticket"], Self.ticket(tk) != nil { return true }
         // 网址口令：带在网址参数或请求头里都认（页面会给每个请求带上，不依赖 cookie）
         if let k = r.query["k"] ?? r.headers["x-fcf-gate"], k == secret {
             if r.path == "/" || r.path == "/index.html" {
@@ -235,7 +237,7 @@ final class WebRemote: ObservableObject {
             var buf = acc
             if let data { buf.append(data) }
             if let r = self.parse(buf, c) { self.route(r, c); return }
-            if done || err != nil || buf.count > 2_000_000 { c.cancel(); return }
+            if done || err != nil || buf.count > Self.maxUpload + 1_000_000 { c.cancel(); return }
             self.read(c, buf)
         }
     }
@@ -289,8 +291,10 @@ final class WebRemote: ObservableObject {
         if r.path == "/api/login" && r.method == "POST" { login(r, c); return }
         // 主题只是几个颜色值：登录页也要用，不需要访问码
         if r.path == "/api/theme" { DispatchQueue.main.async { let t = Self.theme(); self.queue.async { self.json(c, t) } }; return }
+        if r.path == "/api/file", r.query["ticket"] != nil { DispatchQueue.global(qos: .userInitiated).async { self.serveFile(r, c) }; return }
         guard let t = r.token, tokens.contains(t) else { json(c, ["error": "需要访问码"], status: "401 Unauthorized"); return }
         if r.path == "/api/events" { openStream(c); return }
+        if r.path == "/api/upload" && r.method == "POST" { DispatchQueue.global(qos: .userInitiated).async { self.receiveUpload(r, c) }; return }
         if r.path == "/api/file" { DispatchQueue.global(qos: .userInitiated).async { self.serveFile(r, c) }; return }
         // 其余都在主线程读写客户端的数据
         DispatchQueue.main.async {
@@ -418,13 +422,23 @@ final class WebRemote: ObservableObject {
         guard r.method == "POST", let s = app.openRemote(b["id"] as? String ?? "") else { return ("404 Not Found", ["error": "找不到这个对话"]) }
         let item = (b["item"] as? String).flatMap { iid in s.items.first { $0.id.uuidString == iid } }
         switch r.path {
+        case "/api/ticket":
+            let fid = b["f"] as? String ?? ""
+            guard Self.files(in: s).contains(where: { Self.fileId($0) == fid }) else { return ("404 Not Found", ["error": "文件不在这个对话里"]) }
+            return ("200 OK", ["ticket": Self.makeTicket(sid: s.id.uuidString, fid: fid)])
         case "/api/send":
             let text = (b["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return ("400 Bad Request", ["error": "消息是空的"]) }
+            let ups = (b["uploads"] as? [String] ?? []).compactMap(Self.upload)
+            var images: [NSImage] = [], files: [URL] = []
+            for u in ups {
+                if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(u.pathExtension.lowercased()), let img = NSImage(contentsOf: u) { images.append(img) }
+                else { files.append(u) }
+            }
+            guard !text.isEmpty || !ups.isEmpty else { return ("400 Bad Request", ["error": "消息是空的"]) }
             // 远程来的消息不用「全部放行」：改文件、跑命令都要在网页上确认
             // 回到电脑上发消息时会自动换回原来的模式
             s.enterRemoteMode()
-            s.send(text: text, images: [])
+            s.send(text: text, images: images, files: files)
         case "/api/stop": s.interrupt()
         case "/api/allow":
             guard let item else { return ("404 Not Found", ["error": "这一步已经处理过了"]) }
@@ -461,7 +475,15 @@ final class WebRemote: ObservableObject {
         return ["id": s.id.uuidString, "title": app?.title(for: s.sessionId, fallback: s.title) ?? s.title,
                 "folder": WeixinBridge.friendlyFolder(s.cwd), "busy": s.busy, "status": s.status,
                 "loading": s.loading, "mode": s.mode.label, "hidden": all.count - items.count,
-                "items": items.map(Self.itemJSON)]
+                "items": items.map { it -> [String: Any] in
+                    // 每个文件带上取文件用的票据（同一个文件反复用同一张，快过期才换）
+                    var o = Self.itemJSON(it)
+                    if var fs = o["files"] as? [[String: Any]] {
+                        for i in fs.indices { if let fid = fs[i]["id"] as? String { fs[i]["ticket"] = Self.makeTicket(sid: s.id.uuidString, fid: fid) } }
+                        o["files"] = fs
+                    }
+                    return o
+                }]
     }
 
     static func itemJSON(_ it: ChatItem) -> [String: Any] {
@@ -535,7 +557,11 @@ final class WebRemote: ObservableObject {
 
     /// GET /api/file?s=对话&f=文件编号[&dl=1]：支持分段读取（视频拖进度要用）
     private func serveFile(_ r: Request, _ c: NWConnection) {
-        let sid = r.query["s"] ?? "", fid = r.query["f"] ?? ""
+        var sid = r.query["s"] ?? "", fid = r.query["f"] ?? ""
+        if let tk = r.query["ticket"] {
+            guard let t = Self.ticket(tk) else { json(c, ["error": "链接过期了，回对话里重新点开文件"], status: "403 Forbidden"); return }
+            (sid, fid) = t
+        }
         let url: URL? = DispatchQueue.main.sync {
             guard let s = self.app?.openRemote(sid) else { return nil }
             return Self.files(in: s).first { Self.fileId($0) == fid }
@@ -570,6 +596,69 @@ final class WebRemote: ObservableObject {
         }
         guard size <= 300_000_000 else { json(c, ["error": "文件太大（超过 300MB），没法从网页打开"], status: "413 Payload Too Large"); return }
         send(c, "200 OK", mime, fh.readDataToEndOfFile(), extra: extra)
+    }
+
+    // MARK: 文件票据：预览、下载用，不把访问码和网址口令放进文件链接里
+    // （生成的网页在预览框里能读到自己的地址，链接里要是带着凭据就可能被它带走）
+
+    private static let ticketLock = NSLock()
+    private static var tickets: [String: (sid: String, fid: String, until: Date)] = [:]
+
+    static func makeTicket(sid: String, fid: String) -> String {
+        ticketLock.lock(); defer { ticketLock.unlock() }
+        let now = Date()
+        tickets = tickets.filter { $0.value.until > now }
+        if let old = tickets.first(where: { $0.value.sid == sid && $0.value.fid == fid && $0.value.until > now.addingTimeInterval(10 * 60) }) { return old.key }
+        let t = RelayClient.randomHex(16)
+        tickets[t] = (sid, fid, now.addingTimeInterval(30 * 60))     // 半小时内有效：视频拖进度要反复取
+        return t
+    }
+
+    static func ticket(_ t: String) -> (String, String)? {
+        ticketLock.lock(); defer { ticketLock.unlock() }
+        guard let v = tickets[t], v.until > Date() else { return nil }
+        return (v.sid, v.fid)
+    }
+
+    // MARK: 从网页上传图片、文件：存到本机，发消息时跟着一起发给 Claude
+
+    static let maxUpload = 50_000_000
+    private static let uploadLock = NSLock()
+    private static var uploads: [String: URL] = [:]
+
+    static var uploadDir: URL {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("com.likang.duihuatai/网页上传/\(f.string(from: Date()))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    static func upload(_ id: String) -> URL? {
+        uploadLock.lock(); defer { uploadLock.unlock() }
+        return uploads[id]
+    }
+
+    /// POST /api/upload?name=文件名，请求体就是文件内容
+    private func receiveUpload(_ r: Request, _ c: NWConnection) {
+        guard !r.body.isEmpty else { json(c, ["error": "文件是空的"], status: "400 Bad Request"); return }
+        guard r.body.count <= Self.maxUpload else { json(c, ["error": "文件太大了（最多 50MB）"], status: "413 Payload Too Large"); return }
+        // 只留文件名本身，去掉路径和奇怪字符
+        var name = (r.query["name"] ?? "").components(separatedBy: CharacterSet(charactersIn: "/\\:\0")).joined(separator: "_")
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        if name.isEmpty { name = "文件" }
+        if name.count > 120 { name = String(name.suffix(120)) }
+        let id = RelayClient.randomHex(8)
+        // 每个文件一个小文件夹，文件名保持原样（Claude 和你看到的都是原名）
+        let dir = Self.uploadDir.appendingPathComponent(String(id.prefix(8)), isDirectory: true)
+        let url = dir.appendingPathComponent(name)
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); try r.body.write(to: url, options: .atomic) } catch {
+            json(c, ["error": "存不下来：\(error.localizedDescription)"], status: "500 Internal Server Error"); return
+        }
+        Self.uploadLock.lock(); Self.uploads[id] = url; Self.uploadLock.unlock()
+        let isImage = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(url.pathExtension.lowercased()) && NSImage(contentsOf: url) != nil
+        AppLog.write("网页上传：\(name)（\(r.body.count) 字节）")
+        json(c, ["id": id, "name": name, "image": isImage, "size": ByteCountFormatter.string(fromByteCount: Int64(r.body.count), countStyle: .file)])
     }
 
     /// 网页用和客户端一样的主题配色

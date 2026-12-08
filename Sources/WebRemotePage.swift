@@ -75,9 +75,27 @@ header .ttl span{font-size:0.8rem;color:var(--muted)}
 /* 文件卡片：和客户端里的一样，左边色块写扩展名 */
 .files{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
 .u .files{justify-content:flex-end;margin-top:8px}
-.fc{display:flex;align-items:center;gap:10px;width:230px;max-width:100%;text-align:left;border:1px solid var(--line);background:var(--sunk);border-radius:12px;padding:8px 10px}
+.fc{display:flex;align-items:center;width:250px;max-width:100%;border:1px solid var(--line);background:var(--sunk);border-radius:12px;overflow:hidden}
 .fc:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
-.fc.gone{opacity:.55;cursor:default}
+.fc.gone{opacity:.55}
+.fo{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left;border:0;background:transparent;padding:8px 4px 8px 10px}
+.fc.gone .fo{cursor:default}
+.fd{flex:none;align-self:stretch;width:40px;display:grid;place-items:center;color:var(--muted);border-left:1px solid var(--line)}
+.fd:hover{color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.fd svg{width:16px;height:16px}
+/* 输入框里待发送的附件 */
+.atts{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 8px}
+.att{position:relative;width:58px;height:58px;border-radius:10px;border:1px solid var(--line);background:var(--sunk);overflow:hidden;display:grid;place-items:center}
+.att img{width:100%;height:100%;object-fit:cover;display:block}
+.att .fb{width:30px;height:36px}
+.att .nm{position:absolute;left:0;right:0;bottom:0;font-size:.62rem;line-height:1.5;padding:0 4px;background:color-mix(in srgb,var(--paper) 85%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.att .pg{position:absolute;inset:0;background:color-mix(in srgb,var(--paper) 65%,transparent);display:grid;place-items:center;font-size:.75rem;font-weight:600;color:var(--ink)}
+.att.err{border-color:var(--err)}
+.att .x{position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:50%;border:0;padding:0;background:rgba(0,0,0,.55);color:#fff;font-size:.75rem;line-height:20px}
+#attBtn{flex:none;width:30px;height:30px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--muted);padding:0;display:grid;place-items:center}
+#attBtn:hover{color:var(--ink);border-color:var(--muted)}
+#attBtn svg{width:16px;height:16px}
+.box.drop{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--paper))}
 .fb{flex:none;width:34px;height:40px;border-radius:7px;background:var(--c,#7A8194);color:#fff;font-size:.62rem;font-weight:700;display:grid;place-items:center;letter-spacing:.02em;overflow:hidden}
 .fn{min-width:0;display:flex;flex-direction:column}
 .fn b{font-weight:500;font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -178,8 +196,11 @@ pre code{background:none;padding:0}
     <div id="scroll"><div id="items"><div class="empty">从左边选一个对话，或新建一个。</div></div></div>
     <div class="composer">
       <div class="box">
+        <div class="atts hidden" id="atts"></div>
         <textarea id="input" rows="1" placeholder="给 Claude 发消息（回车发送，Shift+回车换行）" disabled></textarea>
         <div class="bar">
+          <button id="attBtn" title="添加图片或文件" aria-label="添加图片或文件" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+          <input type="file" id="fileIn" multiple hidden>
           <span class="mode" id="mode"></span>
           <button class="btn hidden" id="stopBtn" title="停止"><span></span></button>
           <button class="btn" id="sendBtn" title="发送" disabled>↑</button>
@@ -356,7 +377,7 @@ function renderSession(){
   const s = SNAP; if (!s) return;
   $('#title').textContent = s.title; $('#folder').textContent = `在「${s.folder}」里工作`;
   $('#mode').textContent = '权限：' + s.mode;
-  $('#input').disabled = false; $('#sendBtn').disabled = false;
+  $('#input').disabled = false; $('#sendBtn').disabled = false; $('#attBtn').disabled = false;
   $('#stopBtn').classList.toggle('hidden', !s.busy);
   $('#input').placeholder = s.busy ? 'Claude 在忙，可以继续输入，会排在后面处理' : '给 Claude 发消息（回车发送，Shift+回车换行）';
   let h = s.hidden > 0 ? `<button class="btn line more" id="moreBtn">显示更早的内容（还有 ${s.hidden} 条）</button>` : '';
@@ -405,13 +426,15 @@ function badge(f){ const e = (f.ext||'').slice(0,4).toUpperCase() || '文件'; r
 function fileCard(f, verb){
   FILES[f.id] = f;
   const meta = f.exists ? [verb, f.type, f.size].filter(Boolean).join(' · ') : '文件已不在了';
-  return `<button class="fc ${f.exists?'':'gone'}" data-file="${f.id}" title="${esc(f.path)}" ${f.exists?'':'disabled'}>${badge(f)}<span class="fn"><b>${esc(f.name)}</b><small>${esc(meta)}</small></span></button>`;
+  const dl = f.exists && f.ticket ? `<a class="fd" href="${fileURL(f, true)}" download="${esc(f.name)}" title="下载" aria-label="下载 ${esc(f.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 11l6 6 6-6M5 20h14"/></svg></a>` : '';
+  return `<div class="fc ${f.exists?'':'gone'}" title="${esc(f.path)}"><button class="fo" data-file="${f.id}" ${f.exists?'':'disabled'}>${badge(f)}<span class="fn"><b>${esc(f.name)}</b><small>${esc(meta)}</small></span></button>${dl}</div>`;
 }
-function fileURL(f, dl){ return U('/api/file?s=' + encodeURIComponent(CUR) + '&f=' + f.id + (dl ? '&dl=1' : '')); }
+// 文件链接只带一张临时票据：预览里的网页读得到自己的地址，不能把访问码、网址口令放进去
+function fileURL(f, dl){ return '/api/file?ticket=' + encodeURIComponent(f.ticket || '') + (dl ? '&dl=1' : ''); }
 async function openFile(f){
   $('#pvB').outerHTML = badge(f).replace('class="fb"', 'class="fb" id="pvB"');
   $('#pvN').textContent = f.name; $('#pvS').textContent = [f.type, f.size].filter(Boolean).join(' · ');
-  $('#pvD').href = fileURL(f, true);
+  $('#pvD').href = fileURL(f, true); $('#pvD').setAttribute('download', f.name);
   const c = $('#pvC'), u = fileURL(f);
   c.innerHTML = '';
   $('#pv').classList.remove('hidden');
@@ -493,10 +516,53 @@ input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing 
 $('#sendBtn').onclick = send;
 $('#stopBtn').onclick = async () => { try { await api('/api/stop', {id:CUR}); } catch(err){ alert(err.message); } };
 async function send(){
-  const text = input.value.trim(); if (!text || !CUR) return;
-  input.value = ''; grow();
-  try { await api('/api/send', {id:CUR, text}); loadSession(true); } catch(err){ input.value = text; alert(err.message); }
+  const text = input.value.trim();
+  if (ATTS.some(a => a.state === 'up')) { alert('还有文件在上传，等传完再发'); return; }
+  const ready = ATTS.filter(a => a.state === 'ok');
+  if ((!text && !ready.length) || !CUR) return;
+  const keep = ATTS; input.value = ''; ATTS = []; renderAtts(); grow();
+  try { await api('/api/send', {id:CUR, text, uploads: ready.map(a => a.id)}); loadSession(true); }
+  catch(err){ input.value = text; ATTS = keep; renderAtts(); alert(err.message); }
 }
+
+// ---------- 附件：图片、文件先传到电脑上，发消息时一起交给 Claude ----------
+let ATTS = [];
+const MAXUP = 50 * 1024 * 1024;
+function renderAtts(){
+  const box = $('#atts');
+  box.classList.toggle('hidden', !ATTS.length);
+  box.innerHTML = ATTS.map((a, i) => {
+    const ext = (a.name.split('.').pop() || '').toLowerCase();
+    const face = a.thumb ? `<img src="${a.thumb}" alt="">` : badge({ext: a.name.includes('.') ? ext : '', view: ''}) + `<span class="nm">${esc(a.name)}</span>`;
+    const pg = a.state === 'up' ? `<span class="pg">${a.pct}%</span>` : '';
+    return `<div class="att ${a.state === 'err' ? 'err' : ''}" title="${esc(a.state === 'err' ? a.name + '：' + a.err : a.name)}">${face}${pg}<button class="x" data-rm="${i}" aria-label="移除 ${esc(a.name)}">✕</button></div>`;
+  }).join('');
+}
+function addFiles(list){
+  for (const file of list){
+    const a = {name: file.name || '图片.png', state: 'up', pct: 0, thumb: /^image\//.test(file.type) ? URL.createObjectURL(file) : ''};
+    if (file.size > MAXUP){ a.state = 'err'; a.err = '超过 50MB，传不了'; ATTS.push(a); continue; }
+    ATTS.push(a);
+    const x = new XMLHttpRequest();
+    x.open('POST', U('/api/upload?name=' + encodeURIComponent(a.name)));
+    const h = H(); for (const k in h) x.setRequestHeader(k, h[k]);
+    x.upload.onprogress = e => { if (e.lengthComputable){ a.pct = Math.round(e.loaded / e.total * 100); renderAtts(); } };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch(_){}
+      if (x.status === 200 && j.id){ a.state = 'ok'; a.id = j.id; } else { a.state = 'err'; a.err = j.error || ('上传失败：' + x.status); }
+      renderAtts(); };
+    x.onerror = () => { a.state = 'err'; a.err = '网络断了，没传上去'; renderAtts(); };
+    x.send(file);
+  }
+  renderAtts();
+}
+$('#attBtn').onclick = () => $('#fileIn').click();
+$('#fileIn').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('#atts').onclick = e => { const b = e.target.closest('[data-rm]'); if (!b) return; const a = ATTS.splice(+b.dataset.rm, 1)[0]; if (a && a.thumb) URL.revokeObjectURL(a.thumb); renderAtts(); };
+input.addEventListener('paste', e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length && CUR){ e.preventDefault(); addFiles(fs); } });
+const BOX = document.querySelector('.box');
+BOX.addEventListener('dragover', e => { if (CUR && [...e.dataTransfer.types].includes('Files')){ e.preventDefault(); BOX.classList.add('drop'); } });
+BOX.addEventListener('dragleave', () => BOX.classList.remove('drop'));
+BOX.addEventListener('drop', e => { BOX.classList.remove('drop'); if (!CUR || !e.dataTransfer.files.length) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
 
 // ---------- 启动 ----------
 async function start(){
