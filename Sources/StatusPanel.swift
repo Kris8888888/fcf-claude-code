@@ -154,12 +154,13 @@ enum Fmt {
 
 /// 模型系列色：固定顺序分配（按模型族），换筛选不会重新上色。已用 dataviz 校验脚本验证（浅色 / 深色）
 enum SeriesColor {
+    /// 按全部时间用量排好的模型顺序，统计算完时写入；颜色跟着这个顺序走，换时间范围不会变色
+    static var order: [String] = []
     static func color(for model: String) -> Color {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua || ThemeStore.shared.palette.scheme == .dark
-        let light: [UInt32] = [0x2A78D6, 0xEB6834, 0x1BAF7A, 0xEDA100], darkS: [UInt32] = [0x3987E5, 0xD95926, 0x199E70, 0xC98500]
-        let slot: Int
-        if model.contains("opus") { slot = 0 } else if model.contains("fable") { slot = 1 }
-        else if model.contains("sonnet") { slot = 2 } else { slot = 3 }
+        let light: [UInt32] = [0x2A78D6, 0xEB6834, 0x1BAF7A, 0xEDA100, 0x8B5CF6, 0xD6457A, 0x1597A8, 0x7A869A]
+        let darkS: [UInt32] = [0x3987E5, 0xD95926, 0x199E70, 0xC98500, 0x9B72F7, 0xD9578A, 0x22A6B8, 0x8A96A8]
+        let slot = (order.firstIndex(of: model) ?? order.count) % light.count
         return Color(nsColor: Palette.rgb((ThemeStore.shared.palette.scheme == .light ? false : dark) ? darkS[slot] : light[slot]))
     }
 }
@@ -179,7 +180,7 @@ struct StatusPanel: View {
                     .pickerStyle(.segmented).labelsHidden().frame(width: 260)
                 Spacer()
                 if probe.loading { ProgressView().controlSize(.small) }
-                Button("刷新") { probe.run(cwd: cwd) }.disabled(probe.loading)
+                Button("刷新") { probe.run(cwd: cwd); StatsStore.shared.refresh() }.disabled(probe.loading)
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
@@ -346,13 +347,15 @@ struct UsageTabView: View {
     var parsed: (meters: [Meter], rest: String) {
         guard let t = probe.usageText else { return ([], "") }
         var meters: [Meter] = [], rest: [String] = []
-        let re = try! NSRegularExpression(pattern: #"^(.+?):\s*(\d+)% used(?:\s*·\s*resets\s*(.+))?$"#)
+        // 新版格式：Current session: 5% used · 4h 53m of 5h · resets Dec 16 at 8:40am (America/Los_Angeles)
+        let re = try! NSRegularExpression(pattern: #"^(.+?):\s*(\d+)% used(.*)$"#)
         for line in t.components(separatedBy: "\n") {
             let ns = line as NSString
             if let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
                 let label = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
                 let pct = Int(ns.substring(with: m.range(at: 2))) ?? 0
-                let reset = m.range(at: 3).location != NSNotFound ? ns.substring(with: m.range(at: 3)) : ""
+                let tail = ns.substring(with: m.range(at: 3))
+                let reset = tail.range(of: "resets ").map { Self.localReset(String(tail[$0.upperBound...])) } ?? ""
                 meters.append(Meter(label: zh(label), pct: pct, reset: reset))
             } else if meters.isEmpty && !line.isEmpty {
                 continue   // 第一行「正在用订阅」之类的说明
@@ -361,6 +364,27 @@ struct UsageTabView: View {
             }
         }
         return (meters, rest.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 「Dec 16 at 8:40am (America/Los_Angeles)」→ 本机时间「12月17日 0:40」；认不出就原样
+    static func localReset(_ raw: String) -> String {
+        let r = try! NSRegularExpression(pattern: #"^([A-Z][a-z]{2}) (\d{1,2})(?: at (\d{1,2})(?::(\d{2}))?(am|pm))? \((.+)\)"#)
+        let ns = raw as NSString
+        guard let m = r.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)),
+              let tz = TimeZone(identifier: ns.substring(with: m.range(at: 6))) else { return raw }
+        func g(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        guard let mon = months.firstIndex(of: g(1) ?? ""), let day = Int(g(2) ?? "") else { return raw }
+        var hour = Int(g(3) ?? "0") ?? 0
+        if let ap = g(5) { hour = hour % 12 + (ap == "pm" ? 12 : 0) }
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = tz
+        let now = Date()
+        var c = DateComponents(month: mon + 1, day: day, hour: hour, minute: Int(g(4) ?? "0") ?? 0)
+        c.year = cal.component(.year, from: now)
+        guard var d = cal.date(from: c) else { return raw }
+        if d < now.addingTimeInterval(-86400 * 2) { c.year! += 1; d = cal.date(from: c) ?? d }   // 跨年
+        let f = DateFormatter(); f.dateFormat = "M月d日 H:mm"
+        return f.string(from: d)
     }
 
     func zh(_ s: String) -> String {
@@ -417,22 +441,30 @@ struct StatsTabView: View {
     enum Range: String, CaseIterable, Identifiable { case all = "全部", d7 = "最近 7 天", d30 = "最近 30 天"; var id: String { rawValue } }
     @State private var range: Range = .all
     @State private var view = ProcessInfo.processInfo.environment["DUIHUATAI_STATS_VIEW"] == "models" ? 1 : 0
-    @State private var stats = StatsCache.load()
+    @ObservedObject private var store = StatsStore.shared
 
     var body: some View {
-        if let s = stats {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Picker("", selection: $view) { Text("总览").tag(0); Text("模型").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
-                    Spacer()
-                    Picker("", selection: $range) { ForEach(Range.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 280)
-                }
-                if view == 0 { overview(s) } else { models(s) }
-                Text("数据来自 Claude Code 自己的统计缓存（和终端 /stats 同一份），统计到 \(s.computedDate)。")
-                    .font(.system(size: fs(11))).foregroundStyle(T.muted)
+        Group {
+            if let s = store.stats { content(s) }
+            else if store.loading || !store.loaded {
+                HStack { ProgressView().controlSize(.small); Text("正在统计这台电脑上的会话记录…").foregroundStyle(T.muted) }
+            } else {
+                Text("还没有统计数据：用过一段时间后就有了。").foregroundStyle(T.muted)
             }
-        } else {
-            Text("还没有统计数据：Claude Code 用过一段时间后会生成。").foregroundStyle(T.muted)
+        }
+        .onAppear { store.refresh() }
+    }
+
+    @ViewBuilder func content(_ s: StatsCache) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Picker("", selection: $view) { Text("总览").tag(0); Text("模型").tag(1) }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
+                Spacer()
+                Picker("", selection: $range) { ForEach(Range.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 280)
+            }
+            if view == 0 { overview(s) } else { models(s) }
+            Text("按这台电脑上的会话记录统计，更新于 \(s.computedDate)。")
+                .font(.system(size: fs(11))).foregroundStyle(T.muted)
         }
     }
 
@@ -455,8 +487,7 @@ struct StatsTabView: View {
         var byModel: [String: Int] = [:]
         let _ = tok.forEach { for (m, n) in $0.byModel { byModel[m, default: 0] += n } }
         let fav = byModel.max { $0.value < $1.value }?.key
-        let allTotal = s.modelUsage.values.reduce(0) { $0 + $1.total }
-        let total = range == .all ? allTotal : byModel.values.reduce(0, +)
+        let total = byModel.values.reduce(0, +)
         let cal = Calendar.current
         let startDay = cutoff ?? cal.startOfDay(for: s.firstSession ?? days.first?.date ?? Date())
         let span = max(1, (cal.dateComponents([.day], from: startDay, to: cal.startOfDay(for: Date())).day ?? 0) + 1)
