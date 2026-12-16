@@ -22,6 +22,8 @@ struct Composer: View {
     @State private var dragStart: Double?
     static let maxInputHeight: CGFloat = 220
     @State private var slashIndex = 0
+    @State private var slashRowHeight: CGFloat = 31
+    static let slashVisibleRows = 8
     @State private var focusToken = 0
     @State private var historyIndex: Int?     // ↑↓ 翻之前发过的消息
     @State private var recalling = false
@@ -39,7 +41,7 @@ struct Composer: View {
         let all = builtins + session.commands.filter { !localNames.contains($0.name) }
         return Array(all.filter { q.isEmpty || $0.name.lowercased().contains(q) }
             .sorted { ($0.name.lowercased().hasPrefix(q) ? 0 : 1) < ($1.name.lowercased().hasPrefix(q) ? 0 : 1) }
-            .prefix(8))
+            .prefix(200))
     }
 
     var body: some View {
@@ -217,8 +219,9 @@ struct Composer: View {
     }
 
     var slashMenu: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(slashMatches.enumerated()), id: \.offset) { i, c in
+        let m = slashMatches
+        let rows = VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(m.enumerated()), id: \.offset) { i, c in
                 Button { pick(c) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text("/" + c.name).font(.system(size: fs(13), weight: .medium)).foregroundStyle(T.ink)
@@ -230,10 +233,28 @@ struct Composer: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(i)
+                .background(i == 0 ? GeometryReader { g in
+                    Color.clear.onAppear { slashRowHeight = g.size.height }
+                        .onChange(of: g.size.height) { slashRowHeight = g.size.height }
+                } : nil)
             }
         }
         .padding(.vertical, 4)
+        return Group {
+            if m.count <= Self.slashVisibleRows {
+                rows
+            } else {
+                // 超过 8 条：只露 8 行高，滚轮或 ↑↓ 看后面的
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) { rows }
+                        .frame(height: slashRowHeight * CGFloat(Self.slashVisibleRows) + 8)
+                        .onChange(of: slashIndex) { proxy.scrollTo(slashIndex) }
+                }
+            }
+        }
         .background(RoundedRectangle(cornerRadius: 10).fill(T.paper))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(T.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
     }
