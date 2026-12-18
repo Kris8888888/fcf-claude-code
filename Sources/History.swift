@@ -34,7 +34,7 @@ enum History {
         let fm = FileManager.default
         var files: [(URL, Date)] = []
         let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        for dir in dirs {
+        for dir in dirs where !isToolDir(dir.lastPathComponent) {
             let fs = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
             for f in fs where f.pathExtension == "jsonl" {
                 let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -44,6 +44,16 @@ enum History {
         files.sort { $0.1 > $1.1 }
         return mergeContinuations(files.prefix(limit).compactMap { entry(url: $0.0, modified: $0.1) })
             .sorted { $0.modified > $1.modified }
+    }
+
+    /// 别的程序在后台调用 Claude 留下的记录（配音工作台这类工具每调一次就是一条），不进对话列表，
+    /// 否则几天就能攒几百条，把真正的对话挤出列表。按工作文件夹认：临时文件夹、应用数据文件夹、claude_work 文件夹
+    static func isToolDir(_ name: String) -> Bool {
+        let enc = { (p: String) in String(p.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }) }
+        let home = enc(NSHomeDirectory())
+        return name.hasPrefix("-private-tmp") || name.hasPrefix("-tmp-") || name == "-tmp"
+            || name.hasPrefix(home + "-Library-Application-Support")
+            || name.hasSuffix("claude-work") || name.contains("-claude-work-")
     }
 
     /// 同一段对话被拆成多个文件时（终端里续接旧对话会新建文件、把历史复制过去），只保留最新的那个文件：
