@@ -4,13 +4,20 @@ import AppKit
 /// 设置 → 模型服务：参照 CC Switch，存几家服务商，选一家给之后新开的对话用
 struct ProviderSettings: View {
     @ObservedObject var store = ProviderStore.shared
+    @ObservedObject private var catalog = ModelCatalog.shared
     @State private var editing: ModelProvider?
     @State private var importNote = ""
 
     var body: some View {
         Form {
             Section {
-                row(name: "FCF（公司）", detail: "Fable、Opus、Sonnet、Haiku", selected: store.currentId == nil) { store.select(nil) }
+                HStack(spacing: 10) {
+                    row(name: "FCF（公司）", detail: ModelFamily.allCases.map { catalog.label(for: $0) }.joined(separator: "、"),
+                        selected: store.currentId == nil) { store.select(nil) }
+                    if catalog.probing { ProgressView().controlSize(.small) }
+                    else if !catalog.probeNote.isEmpty { Text(catalog.probeNote).font(T.small).foregroundStyle(T.muted).lineLimit(2) }
+                    Button(catalog.probing ? "正在获取…" : "获取最新模型") { catalog.fetchLatest() }.disabled(catalog.probing).fixedSize()
+                }
                 ForEach(store.providers) { p in
                     row(name: p.name, detail: p.model.isEmpty ? p.baseURL : "\(p.model) · \(p.baseURL)", selected: store.currentId == p.id) {
                         store.select(p.id)

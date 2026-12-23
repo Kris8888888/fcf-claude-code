@@ -78,6 +78,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        // 仅用于测试：真的去后台获取一次最新模型，打印结果后退出
+        if ProcessInfo.processInfo.environment["DUIHUATAI_TEST_FETCH_MODELS"] != nil {
+            let c = ModelCatalog.shared, t0 = Date()
+            print("现在：", ModelFamily.allCases.map { c.label(for: $0) }.joined(separator: "、"))
+            c.fetchLatest()
+            Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
+                guard !c.probing else { return }
+                print("结果：", c.probeNote, "用时", Int(Date().timeIntervalSince(t0)), "秒")
+                print("之后：", ModelFamily.allCases.map { c.label(for: $0) }.joined(separator: "、"))
+                exit(0)
+            }
+            return
+        }
         // 仅用于测试：打印模型菜单会显示的版本后退出
         if ProcessInfo.processInfo.environment["DUIHUATAI_PRINT_MODELS"] != nil {
             UserDefaults.standard.removeObject(forKey: "modelScan.stamp")
