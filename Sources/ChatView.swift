@@ -129,12 +129,12 @@ struct Transcript: View {
     enum Row: Identifiable {
         case single(ChatItem)
         case group([ChatItem])
-        case copy([ChatItem])       // 一轮回复结束后的「复制」按钮，带着这一轮所有的回复
+        case copy([ChatItem], TimeInterval?)   // 一轮回复结束后的「复制」按钮，带着这一轮所有的回复和用时
         var id: String {
             switch self {
             case .single(let i): return i.id.uuidString
             case .group(let g): return g[0].id.uuidString
-            case .copy(let r): return "copy-" + r[0].id.uuidString
+            case .copy(let r, _): return "copy-" + r[0].id.uuidString
             }
         }
     }
@@ -149,12 +149,16 @@ struct Transcript: View {
             run = []
         }
         var replies: [ChatItem] = []
+        var turnUser: ChatItem?, turnLast: Date?
         func endTurn() {
-            if !replies.isEmpty { out.append(.copy(replies)) }
+            // 用时 = 你发出这条消息到这一轮最后一条内容；前面被截掉看不到开头的不算
+            let spent = turnUser.flatMap { u in turnLast.map { $0.timeIntervalSince(u.stamp ?? u.startedAt) } }
+            if !replies.isEmpty { out.append(.copy(replies, spent.flatMap { $0 >= 1 ? $0 : nil })) }
             replies = []
         }
         for it in items {
-            if it.kind == .user { flush(); endTurn() }
+            if it.kind == .user { flush(); endTurn(); turnUser = it; turnLast = nil }
+            else if it.kind != .notice { turnLast = max(turnLast ?? it.when, it.when) }
             if it.kind == .assistant && !it.text.isEmpty { replies.append(it) }
             if it.kind == .tool || it.kind == .thinking { run.append(it) } else { flush(); out.append(.single(it)) }
         }
@@ -165,7 +169,7 @@ struct Transcript: View {
     }
 
     static func firstItem(_ r: Row) -> ChatItem {
-        switch r { case .single(let i): return i; case .group(let g): return g[0]; case .copy(let c): return c[0] }
+        switch r { case .single(let i): return i; case .group(let g): return g[0]; case .copy(let c, _): return c[0] }
     }
 
     /// 从第几段开始画：没定过就取最后 60 段，定过就从那一条开始（之后新增的都画）
@@ -235,13 +239,14 @@ struct Transcript: View {
                                 get: { openGroups.contains(g[0].id) },
                                 set: { if $0 { openGroups.insert(g[0].id) } else { openGroups.remove(g[0].id) } }))
                             .id(row.id)
-                        case .copy(let replies):
-                            Rail { CopyReplyButton(replies: replies) }.id(row.id)
+                        case .copy(let replies, let spent):
+                            Rail { CopyReplyButton(replies: replies, spent: spent) }.id(row.id)
                         }
                     }
                     // 卡住时一定要显示提示：最容易卡住的就是「思考中」或回复写到一半，这时最后一条正在输出
-                    if session.busy && (session.stalled || !(session.items.last?.streaming ?? false)) {
-                        BusyRow(session: session).id("busy")
+                    // 正在输出正文时只留一行走秒，其余时候显示在做什么＋走秒
+                    if session.busy {
+                        BusyRow(session: session, compact: !session.stalled && (session.items.last?.streaming ?? false)).id("busy")
                     }
                 }
                 .frame(maxWidth: 800)
@@ -389,10 +394,32 @@ struct Rail<Content: View>: View {
 /// 一轮回复末尾的「复制」：把这一轮 Claude 写的所有内容按 Markdown 原文复制，贴到别处格式不乱
 struct CopyReplyButton: View {
     let replies: [ChatItem]
+    var spent: TimeInterval?
     @State private var copied = false
     @State private var hover = false
 
+    /// 3m34s 这种写法：不到一分钟写秒，不到一小时写分秒，再长写时分
+    static func spentText(_ t: TimeInterval) -> String {
+        let n = Int(t.rounded())
+        if n < 60 { return "\(n)s" }
+        if n < 3600 { return "\(n / 60)m\(String(format: "%02d", n % 60))s" }
+        return "\(n / 3600)h\(String(format: "%02d", n % 3600 / 60))m"
+    }
+
     var body: some View {
+        HStack(spacing: 8) {
+            if let spent {
+                Text("已处理 " + Self.spentText(spent))
+                    .font(.system(size: fs(12))).monospacedDigit().foregroundStyle(T.muted)
+                    .help("从你发出消息到这一轮回复结束")
+            }
+            button.padding(.leading, spent == nil ? -7 : -4)      // 没有用时：图标和上面的正文左边对齐
+        }
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var button: some View {
         Button {
             let md = replies.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n\n")
             NSPasteboard.general.clearContents()
@@ -415,15 +442,33 @@ struct CopyReplyButton: View {
         .onHover { hover = $0 }
         .help("复制（Markdown 格式）")
         .animation(.easeOut(duration: 0.15), value: copied)
-        .padding(.leading, -7)      // 图标和上面的正文左边对齐
-        .padding(.bottom, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 struct BusyRow: View {
     @ObservedObject var session: ChatSession
+    var compact = false
+    /// 这一轮从你发出消息开始算
+    var turnStart: Date? { session.items.last { $0.kind == .user }?.startedAt }
+
+    func elapsed(_ now: Date) -> String {
+        guard let t = turnStart else { return "" }
+        return "已处理 " + CopyReplyButton.spentText(max(0, now.timeIntervalSince(t)))
+    }
+
     var body: some View {
+        if compact {
+            Rail(spinning: true) {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(elapsed(ctx.date)).font(.system(size: fs(12))).monospacedDigit().foregroundStyle(T.muted).padding(.top, 3)
+                }
+            }
+        } else {
+            full
+        }
+    }
+
+    @ViewBuilder var full: some View {
         if session.stalled {
             // 卡住时转圈停下、节点变警示色：不再假装在工作
             Rail(node: T.err) {
@@ -443,11 +488,15 @@ struct BusyRow: View {
         } else {
             Rail(spinning: true) {
                 // 超过 1 分钟没新消息时，显示等了多久，对话很长时说明为什么慢，免得以为卡死了
-                TimelineView(.periodic(from: .now, by: 15)) { ctx in
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     let waited = Int(ctx.date.timeIntervalSince(session.lastEventAt) / 60)
                     let base = session.status.isEmpty ? "处理中" : session.status
                     let hint = waited < 1 ? "" : "  ·  已等 \(waited) 分钟" + (session.contextTokens > 300_000 ? "（这个对话很长，每次回复都要先读完全部内容，会慢一些）" : "")
-                    Text(base + hint).font(T.small).foregroundStyle(T.run).padding(.top, 3)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(base + hint).font(T.small).foregroundStyle(T.run)
+                        Text(elapsed(ctx.date)).font(.system(size: fs(12))).monospacedDigit().foregroundStyle(T.muted).fixedSize()
+                    }
+                    .padding(.top, 3)
                 }
             }
         }

@@ -545,6 +545,7 @@ final class ChatSession: ObservableObject, Identifiable {
             // 以 Claude 的「本轮结束」为准：你在它忙时发的消息常被并进同一轮回答，只会回来一次结束信号，
             // 按发送条数计数会一直转圈。如果确实还有单独排队的一轮，它开始输出时会重新进入「忙」
             // 手动停止：排队的也一起作废；否则还有没被收下的消息，就继续算「忙」等下一轮
+            items.last?.turnEnd = Date()
             if interrupted { pendingTurns = 0 }
             busy = pendingTurns > 0
             setStatus(busy ? "接着处理你补充的消息" : "")

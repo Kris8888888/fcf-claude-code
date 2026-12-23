@@ -288,6 +288,7 @@ enum History {
                 if let arr = m["content"] as? [[String: Any]], arr.contains(where: { $0["type"] as? String == "tool_result" }) {
                     for b in arr where b["type"] as? String == "tool_result" {
                         guard let id = b["tool_use_id"] as? String, let it = tools[id] else { continue }
+                        it.stamp = (o["timestamp"] as? String).flatMap { iso.date(from: $0) }
                         it.toolResult = ChatSession.resultText(b["content"])
                         it.toolState = (b["is_error"] as? Bool) == true ? .failed : .done
                     }
@@ -324,10 +325,14 @@ enum History {
                 let u = ChatItem(.user, text)
                 u.files = d.files
                 u.images = imgs
+                u.stamp = (o["timestamp"] as? String).flatMap { iso.date(from: $0) }
                 items.append(u)
                 turnStart = items.count
                 turnTime = (o["timestamp"] as? String).flatMap { iso.date(from: $0) }
             } else {
+                let ts = (o["timestamp"] as? String).flatMap { iso.date(from: $0) }
+                let before = items.count
+                defer { for i in before..<items.count { items[i].stamp = ts } }
                 for b in (m["content"] as? [[String: Any]]) ?? [] {
                     switch b["type"] as? String {
                     case "text":

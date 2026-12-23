@@ -14,7 +14,7 @@ final class ModelCatalog: ObservableObject {
     static let shared = ModelCatalog()
 
     /// 已确认公司后台能用的版本（发版时更新）。Claude Code 认识更新的版本时以它为准
-    static let known: [String] = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    static let known: [String] = ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
 
     @Published private(set) var scanned: [String] = UserDefaults.standard.stringArray(forKey: "modelScan.ids") ?? []
     private var bad: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "modelScan.bad") ?? [])

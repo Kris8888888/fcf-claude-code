@@ -14,6 +14,9 @@ final class ChatItem: ObservableObject, Identifiable {
     var artifacts: [Artifact] = []
     let startedAt = Date()
     @Published var duration: TimeInterval?
+    var stamp: Date?        // 读回旧对话时记录里的时间（现场的消息用 startedAt）
+    var turnEnd: Date?      // 这一轮在这条结束（收到 Claude 的「本轮结束」时记下）
+    var when: Date { turnEnd ?? stamp ?? startedAt }
 
     // 工具步骤
     var toolUseId = ""
