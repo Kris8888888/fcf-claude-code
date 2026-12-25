@@ -138,6 +138,12 @@ final class AppState: ObservableObject {
                 self?.current?.send(text: t, images: [])
             }
         }
+        // 仅用于测试：DUIHUATAI_BROWSER_SCRIPT=操作清单.json，按顺序跑内置浏览器的操作并打印结果，跑完把网页和窗口截图存到同一目录
+        if let p = ProcessInfo.processInfo.environment["DUIHUATAI_BROWSER_SCRIPT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                if let s = self?.current { MainActor.assumeIsolated { BrowserSelfTest.run(s, p) } }
+            }
+        }
         // 插件自动更新：把插件市场都设成自动更新（开关在设置→插件）
         PluginAutoUpdate.start()
         // 模型菜单：Claude Code 升级后读一次它认识的最新模型
@@ -426,6 +432,7 @@ final class AppState: ObservableObject {
 
     func close(_ s: ChatSession, refresh: Bool = true) {
         s.shutdown()
+        MainActor.assumeIsolated { s.browser.closeAll() }
         subs[s.id] = nil
         sessions.removeAll { $0.id == s.id }
         if selected == s.id { selected = sessions.first?.id }

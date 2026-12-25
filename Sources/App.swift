@@ -42,6 +42,7 @@ struct DuihuataiApp: App {
             CommandGroup(after: .newItem) {
                 Button("停止当前回复") { app.current?.interrupt() }.keyboardShortcut(".")
                 Button("搜索对话") { app.searchFocusToken += 1 }.keyboardShortcut("f")
+                Button("内置浏览器") { if let s = app.current { s.browser.toggle() } }.keyboardShortcut("b", modifiers: [.command, .shift])
                 Button("状态与统计") { app.statusPanel = .status }.keyboardShortcut("i")
                 Divider()
                 Button("重新进行启动检查（FCF）") { gate.runChecks() }
@@ -235,7 +236,7 @@ struct RootView: View {
             Sidebar().navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 360)
         } detail: {
             if let s = app.current {
-                ChatView(session: s).id(s.id)
+                BrowserSplit(session: s, browser: s.browser).id(s.id)
             } else {
                 T.paper
             }

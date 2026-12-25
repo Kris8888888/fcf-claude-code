@@ -33,6 +33,11 @@ final class ChatSession: ObservableObject, Identifiable {
     static var cachedCommands: [SlashCommand] = []
     @Published var commands: [SlashCommand] = ChatSession.cachedCommands
 
+    /// 内置浏览器：每个对话各有一组标签页
+    private(set) lazy var browser: BrowserModel = MainActor.assumeIsolated { BrowserModel(session: self) }
+    /// 最近一条消息是从手机、网页或微信发来的：这时不能操作内置浏览器
+    private(set) var turnRemote = false
+
     private var proc: ClaudeProcess?
     private var streamingItem: ChatItem?
     private var thinkingItem: ChatItem?
@@ -100,13 +105,14 @@ final class ChatSession: ObservableObject, Identifiable {
             try p.start(cwd: cwd, resume: sessionId, model: custom != nil ? (customModel ?? "") : model.modelId,
                         permissionMode: modeExplicit ? mode.rawValue : nil, addDirs: extraDirs,
                         extraArgs: (disp.map { ["--thinking-display", $0] } ?? [])
-                            + (contextNote.map { ["--append-system-prompt", $0] } ?? []),
+                            + (contextNote.map { ["--append-system-prompt", $0] } ?? [])
+                            + ["--mcp-config", #"{"mcpServers":{"\#(BrowserTools.server)":{"type":"sdk","name":"\#(BrowserTools.server)"}}}"#],
                         launch: custom != nil ? (route.exe, route.env) : nil)
             startedDisplay = disp
             proc = p
             started = true
             costUSD = 0   // 新进程的花费从零累计
-            control(["subtype": "initialize"])
+            control(["subtype": "initialize", "sdkMcpServers": [BrowserTools.server]])
             return true
         } catch {
             items.append(ChatItem(.error, "启动 claude 失败：\(error.localizedDescription)\n路径：\(LoginEnv.claudePath)\n文件夹：\(cwd)"))
@@ -116,6 +122,7 @@ final class ChatSession: ObservableObject, Identifiable {
 
     private func processExited(code: Int32, output: String) {
         proc = nil
+        stopBrowser()
         pendingTurns = 0
         turnStarts.removeAll()
         let wasBusy = busy
@@ -195,6 +202,7 @@ final class ChatSession: ObservableObject, Identifiable {
 
     /// wait: 退出 App 时同步结束；completion: 后台进程真正退出后调用（删除对话要等它停稳再挪文件）
     func shutdown(wait: Bool = false, completion: (() -> Void)? = nil) {
+        stopBrowser()
         guard let p = proc else { completion?(); return }
         p.onExit = nil
         p.terminate(wait: wait, completion: completion)
@@ -339,6 +347,7 @@ final class ChatSession: ObservableObject, Identifiable {
     func interrupt() {
         guard busy else { return }
         control(["subtype": "interrupt"])
+        stopBrowser()
         interrupted = true
         setStatus("正在停止")
     }
@@ -353,6 +362,7 @@ final class ChatSession: ObservableObject, Identifiable {
 
     /// 远程来的消息不用「全部放行」。strict：连「自动改文件」也降成每步询问
     func enterRemoteMode(strict: Bool = false) {
+        turnRemote = true
         guard strict ? (mode != .default && mode != .plan) : mode == .bypassPermissions else { return }
         let was = mode
         setMode(.default)
@@ -361,6 +371,8 @@ final class ChatSession: ObservableObject, Identifiable {
 
     /// 在电脑上发消息：如果之前是被远程临时改成每步询问的，换回原来的模式
     func leaveRemoteMode() {
+        // 远程那条还在处理时先不放开，免得它趁机用上
+        if !busy { turnRemote = false }
         guard let m = modeBeforeRemote else { return }
         if mode == .default { setMode(m) } else { modeBeforeRemote = nil }
     }
@@ -420,6 +432,13 @@ final class ChatSession: ObservableObject, Identifiable {
 
     func allow(_ item: ChatItem, always: Bool = false) {
         guard item.resolved == nil else { return }
+        if let f = item.onResolve {
+            item.onResolve = nil
+            item.resolved = item.toolName == Self.browserWait ? "已完成" : always ? "已允许（这个网站本次对话不再询问）" : "已允许"
+            refreshAttention()
+            f(true, always, "")
+            return
+        }
         var resp: [String: Any] = ["behavior": "allow", "updatedInput": item.toolInput]
         if always {
             resp["updatedPermissions"] = [["type": "addRules", "rules": [["toolName": item.toolName]],
@@ -440,6 +459,13 @@ final class ChatSession: ObservableObject, Identifiable {
 
     func deny(_ item: ChatItem, reason: String = "") {
         guard item.resolved == nil else { return }
+        if let f = item.onResolve {
+            item.onResolve = nil
+            item.resolved = item.toolName == Self.browserWait ? "先不操作" : reason.isEmpty ? "已拒绝" : "已拒绝：\(reason)"
+            refreshAttention()
+            f(false, false, reason)
+            return
+        }
         let msg = reason.isEmpty ? "用户拒绝了这一步。" : "用户拒绝了这一步，反馈：\(reason)"
         respond(item.requestId, ["behavior": "deny", "message": msg])
         item.resolved = reason.isEmpty ? "已拒绝" : "已拒绝：\(reason)"
@@ -456,8 +482,68 @@ final class ChatSession: ObservableObject, Identifiable {
     private func cancelPending() {
         for it in items where (it.kind == .question || it.kind == .permission) && it.resolved == nil {
             it.resolved = "已取消"
+            let f = it.onResolve
+            it.onResolve = nil
+            f?(false, false, "")
         }
         needsAttention = false
+    }
+
+    // MARK: 内置浏览器
+
+    static let browserConfirm = "browser_confirm", browserWait = "browser_wait"
+
+    private func stopBrowser() {
+        MainActor.assumeIsolated { browser.tools.cancelAll() }
+        for it in items where it.onResolve != nil {
+            let f = it.onResolve
+            it.onResolve = nil
+            it.resolved = "已取消"
+            f?(false, false, "")
+        }
+        refreshAttention()
+    }
+
+    private func browserCard(_ tool: String, _ text: String, detail: String, host: String, always: Bool) -> ChatItem {
+        finishStreaming()
+        let it = ChatItem(.permission, text)
+        it.toolName = tool
+        it.toolInput = ["detail": detail, "host": host, "always": always]
+        items.append(it)
+        needsAttention = true
+        if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest); NSSound(named: "Ping")?.play() }
+        return it
+    }
+
+    /// 网页上要提交、发送、付款、删除时先问你
+    @MainActor
+    func askBrowser(_ what: String, detail: String, host: String, always: Bool) async -> (ok: Bool, always: Bool, note: String) {
+        let it = browserCard(Self.browserConfirm, "在 \(host) \(what)", detail: detail, host: host, always: always)
+        setStatus("等你确认")
+        return await withCheckedContinuation { c in
+            it.onResolve = { ok, always, note in
+                self.setStatus("继续中")
+                c.resume(returning: (ok, always, note))
+            }
+        }
+    }
+
+    /// 请你在网页上登录、拖滑块：放一张卡片，点「好了」继续
+    @MainActor
+    func addBrowserWait(_ text: String, host: String) -> ChatItem {
+        let it = browserCard(Self.browserWait, text, detail: "", host: host, always: false)
+        setStatus("等你在浏览器里操作")
+        it.onResolve = { _, _, _ in self.setStatus("继续中") }
+        return it
+    }
+
+    @MainActor
+    func finishBrowserWait(_ it: ChatItem, _ result: String) {
+        guard it.resolved == nil else { return }
+        it.onResolve = nil
+        it.resolved = result
+        setStatus("继续中")
+        refreshAttention()
     }
 
     private func refreshAttention() {
@@ -609,6 +695,8 @@ final class ChatSession: ObservableObject, Identifiable {
             if let info = e["rate_limit_info"] as? [String: Any] { UsageStore.shared.update(info) }
         case "control_request":
             handleControl(e)
+        case "control_cancel_request":
+            if let rid = e["request_id"] as? String { MainActor.assumeIsolated { browser.tools.cancel(rid) } }
         case "control_response":
             guard let r = e["response"] as? [String: Any], let inner = r["response"] as? [String: Any],
                   let cmds = inner["commands"] as? [[String: Any]] else { return }
@@ -734,6 +822,16 @@ final class ChatSession: ObservableObject, Identifiable {
 
     private func handleControl(_ e: [String: Any]) {
         guard let rid = e["request_id"] as? String, let req = e["request"] as? [String: Any] else { return }
+        // 内置浏览器的操作请求
+        if req["subtype"] as? String == "mcp_message", req["server_name"] as? String == BrowserTools.server, let msg = req["message"] as? [String: Any] {
+            let p = proc
+            MainActor.assumeIsolated {
+                browser.tools.handle(id: rid, msg) { r in
+                    p?.send(["type": "control_response", "response": ["subtype": "success", "request_id": rid, "response": ["mcp_response": r]]])
+                }
+            }
+            return
+        }
         guard req["subtype"] as? String == "can_use_tool" else {
             proc?.send(["type": "control_response",
                         "response": ["subtype": "error", "request_id": rid, "error": "客户端不支持该请求"]])
@@ -742,6 +840,11 @@ final class ChatSession: ObservableObject, Identifiable {
         finishStreaming()
         let name = req["tool_name"] as? String ?? ""
         let input = req["input"] as? [String: Any] ?? [:]
+        // 浏览器里的每一步你都看得到，提交、付款这类由浏览器自己来问，普通的打开和点击不再逐个确认；「只做计划」时只让看
+        if name.hasPrefix(BrowserTools.prefix), mode != .plan || BrowserTools.readOnly.union(["open", "back"]).contains(String(name.dropFirst(BrowserTools.prefix.count))) {
+            respond(rid, ["behavior": "allow", "updatedInput": input])
+            return
+        }
         let it: ChatItem
         if name == "AskUserQuestion" {
             it = ChatItem(.question, "")

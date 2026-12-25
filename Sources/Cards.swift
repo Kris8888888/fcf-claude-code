@@ -102,12 +102,25 @@ struct PermissionCard: View {
     @State private var feedback = ""
 
     var isPlan: Bool { item.toolName == "ExitPlanMode" }
+    var isBrowser: Bool { item.toolName == ChatSession.browserConfirm }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let r = item.resolved {
-                Label("\(item.text) — \(r)", systemImage: r.hasPrefix("已允许") ? "checkmark.circle" : "xmark.circle")
+                Label("\(item.text) — \(r)", systemImage: r.hasPrefix("已允许") || r == "已完成" ? "checkmark.circle" : "xmark.circle")
                     .font(.system(size: fs(13))).foregroundStyle(T.muted)
+            } else if item.toolName == ChatSession.browserWait {
+                Text(item.text).font(.system(size: fs(14), weight: .medium)).foregroundStyle(T.ink)
+                HStack(spacing: 10) {
+                    if !session.browser.shown {
+                        Button("打开浏览器") { session.browser.shown = true }
+                            .buttonStyle(.plain).foregroundStyle(T.accent).font(.system(size: fs(13)))
+                    }
+                    Spacer()
+                    Button("先不操作") { session.deny(item) }
+                        .buttonStyle(.plain).foregroundStyle(T.muted).font(.system(size: fs(13)))
+                    Button("好了，继续") { session.allow(item) }.buttonStyle(PrimaryButton())
+                }
             } else {
                 Text(isPlan ? "Claude 写好了计划，确认后开始动手" : "Claude 想要：\(item.text)")
                     .font(.system(size: fs(14), weight: .medium)).foregroundStyle(T.ink)
@@ -119,6 +132,8 @@ struct PermissionCard: View {
                             path: item.toolInput["file_path"] as? String ?? "")
                 } else if item.toolName == "Bash" {
                     MonoBox(text: "$ " + (item.toolInput["command"] as? String ?? ""))
+                } else if isBrowser {
+                    if let d = item.toolInput["detail"] as? String, !d.isEmpty { MonoBox(text: d) }
                 } else {
                     MonoBox(text: item.inputJSON)
                 }
@@ -128,8 +143,8 @@ struct PermissionCard: View {
                     Spacer()
                     Button(isPlan ? "继续改计划" : "拒绝") { session.deny(item, reason: feedback) }
                         .buttonStyle(.plain).foregroundStyle(T.err).font(.system(size: fs(13)))
-                    if !isPlan {
-                        Button("本次对话都允许") { session.allow(item, always: true) }
+                    if !isPlan && (!isBrowser || item.toolInput["always"] as? Bool == true) {
+                        Button(isBrowser ? "这个网站本次对话都允许" : "本次对话都允许") { session.allow(item, always: true) }
                             .buttonStyle(.plain).foregroundStyle(T.accent).font(.system(size: fs(13)))
                     }
                     Button(isPlan ? "按计划执行" : "允许") { session.allow(item) }

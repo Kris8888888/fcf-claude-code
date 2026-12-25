@@ -30,6 +30,7 @@ final class ChatItem: ObservableObject, Identifiable {
     // 待用户处理的请求（选择题 / 权限）
     var requestId = ""
     @Published var resolved: String?
+    var onResolve: ((_ ok: Bool, _ always: Bool, _ note: String) -> Void)?   // 客户端自己发起的确认（内置浏览器），不回给 Claude Code
 
     init(_ kind: ItemKind, _ text: String = "") {
         self.kind = kind
@@ -77,6 +78,21 @@ enum ToolLabel {
         case "ToolSearch": return "加载工具 " + s("query")
         case "AskUserQuestion": return "向你提问"
         case "ExitPlanMode": return "提交计划"
+        case let n where n.hasPrefix(BrowserTools.prefix):
+            switch String(n.dropFirst(BrowserTools.prefix.count)) {
+            case "open": return "打开网页 " + s("url")
+            case "read": return s("find").isEmpty ? "读网页" : "在网页上找 " + s("find")
+            case "click": return "点击网页"
+            case "type": return "填写 " + s("text")
+            case "press": return "按键 " + s("key")
+            case "scroll": return "滚动网页"
+            case "screenshot": return "给网页截图"
+            case "back": return "后退一页"
+            case "tabs": return "查看标签页"
+            case "download": return "下载 " + s("url")
+            case "wait_for_user": return "等你操作：" + s("reason")
+            default: return "操作网页"
+            }
         default:
             if name.hasPrefix("mcp__") {
                 let parts = name.split(separator: "_", omittingEmptySubsequences: true)

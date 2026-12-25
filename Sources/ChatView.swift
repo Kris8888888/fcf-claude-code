@@ -62,6 +62,10 @@ struct ChatView: View {
                 }
                 .help("在访达中打开：" + session.cwd.replacingOccurrences(of: NSHomeDirectory(), with: "个人文件夹"))
             }
+            ToolbarItem(placement: .primaryAction) {
+                Button { session.browser.toggle() } label: { Label("内置浏览器", systemImage: "globe") }
+                    .help("内置浏览器（⇧⌘B）")
+            }
         }
     }
 }

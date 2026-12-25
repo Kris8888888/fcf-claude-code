@@ -501,6 +501,7 @@ final class WebRemote: ObservableObject {
             o["tool"] = it.toolName
             if let c = it.toolInput["command"] as? String { o["detail"] = String(c.prefix(2000)) }
             else if let p = it.toolInput["file_path"] as? String { o["detail"] = WeixinBridge.shortPath(p) }
+            else if let d = it.toolInput["detail"] as? String, !d.isEmpty { o["detail"] = String(d.prefix(2000)) }
             if it.toolName == "ExitPlanMode", let plan = it.toolInput["plan"] as? String { o["plan"] = plan }
             if let r = it.resolved { o["resolved"] = r }
         case .question:
